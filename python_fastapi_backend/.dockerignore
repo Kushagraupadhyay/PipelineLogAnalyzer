@@ -1,0 +1,14 @@
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.log
+.pytest_cache
+.mypy_cache
+.coverage*
+Dockerfile
+README.md
+tests/
+extracted_files_*/
+.env
+.DS_Store

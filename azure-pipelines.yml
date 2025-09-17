@@ -1,0 +1,132 @@
+trigger:
+  branches:
+    include:
+      - master
+  paths:
+    include:
+      - Dockerfile
+      - python_fastapi_backend/**
+      - src/**
+      - azure-pipelines.yml
+      - package*.json
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  backendImageName: 'python_backend'
+  frontendImageName: 'nextjs_frontend'
+  containerRegistry: 'pipelineloganalyzer.azurecr.io'
+  system.debug: true
+  tag: '$(Build.BuildId)'
+  NODE_VERSION: '22.x'
+  additionalTag: 'latest'
+  BACKEND_BASE_URL: 'https://pipelineloganalyzer-hmg5c7d8abgtfbf3.centralindia-01.azurewebsites.net'
+  ALLOWED_ORIGINS: 'https://pipelineloganalyzer-adologan.azurewebsites.net,http://localhost:3000'
+
+stages:
+  - stage: Python_Backend     
+    jobs:
+      - job: Build_python_Backend
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.x'
+              addToPath: true
+              architecture: 'x64'
+          - task: Docker@2
+            displayName: Build & Push Backend Image
+            inputs:
+              containerRegistry: 'ACR - PipelineLogAnalyzer'
+              repository: '$(backendImageName)'
+              command: 'buildAndPush'
+              Dockerfile: '$(Build.SourcesDirectory)/python_fastapi_backend/Dockerfile'
+              buildContext: '$(Build.SourcesDirectory)/python_fastapi_backend'
+              tags: |
+                $(tag)
+                $(additionalTag)
+              addPipelineData: false
+              addBaseImageData: false
+          - script: |
+              echo "Verifying backend image digest"
+              docker pull $(containerRegistry)/$(backendImageName):$(tag) >/dev/null 2>&1 || true
+              docker inspect --format='Backend RepoDigest: {{index .RepoDigests 0}}' $(containerRegistry)/$(backendImageName):$(tag) || true
+            displayName: Log Backend Image Digest
+
+      - job: Deploy_python_backend
+        dependsOn: Build_python_Backend
+        steps:
+         - task: AzureWebAppContainer@1
+           displayName: Deploy Backend
+           inputs:
+             azureSubscription: 'Contoso-WIF-SC-SPN-access1'
+             appName: 'PipelineLogAnalyzer'
+             # Use immutable build id tag to avoid drift
+             containers: '$(containerRegistry)/$(backendImageName):$(tag)'
+             # Runtime configuration for backend (KEY=VALUE per line)
+             appSettings: |
+               ALLOWED_ORIGINS=$(ALLOWED_ORIGINS)
+               WEBSITES_PORT=80
+
+  - stage: Nextjs_Frontend
+    jobs:
+      - job: Build_nextjs_frontend
+        steps:
+          - task: UseNode@1
+            inputs:
+              version: $(NODE_VERSION)
+            displayName: 'Use Node.js $(NODE_VERSION)'
+         
+          - task: Npm@1
+            inputs:
+              command: 'install'
+              workingDir: '$(Build.SourcesDirectory)'
+
+          # Separate build (with build-arg) and push because buildAndPush ignores buildArguments
+          - task: Docker@2
+            displayName: Build Frontend Image (with backend URL arg)
+            inputs:
+              containerRegistry: 'ACR - PipelineLogAnalyzer'
+              repository: '$(frontendImageName)'
+              command: 'build'
+              Dockerfile: '$(Build.SourcesDirectory)/Dockerfile'
+              buildContext: '$(Build.SourcesDirectory)'
+              tags: '$(tag)'
+              arguments: '--build-arg NEXT_PUBLIC_BACKEND_URL=$(BACKEND_BASE_URL)'
+              addPipelineData: false
+              addBaseImageData: false
+
+          - task: Docker@2
+            displayName: Push Frontend Image
+            inputs:
+              containerRegistry: 'ACR - PipelineLogAnalyzer'
+              repository: '$(frontendImageName)'
+              command: 'push'
+              tags: '$(tag)'
+              addPipelineData: false
+              addBaseImageData: false
+              
+          - script: |
+              echo "Build arg value for NEXT_PUBLIC_BACKEND_URL: $(BACKEND_BASE_URL)"
+              echo "Verifying frontend image digest"
+              docker pull $(containerRegistry)/$(frontendImageName):$(tag) >/dev/null 2>&1 || true
+              docker inspect --format='Frontend RepoDigest: {{index .RepoDigests 0}}' $(containerRegistry)/$(frontendImageName):$(tag) || true
+            displayName: Log Frontend Image Digest & Build Arg
+
+      - job: Deploy_nextjs_frontend
+        dependsOn: Build_nextjs_frontend
+        steps:
+
+         - task: AzureWebAppContainer@1
+           displayName: Deploy Frontend 
+           inputs:
+             azureSubscription: 'Contoso-WIF-SC-SPN-access1'
+             appName: 'pipelineloganalyzer-adoLogan'
+             containers: '$(containerRegistry)/$(frontendImageName):$(tag)'
+             appSettings: |
+               -NEXT_PUBLIC_BACKEND_URL $(BACKEND_BASE_URL)
+               -WEBSITES_PORT 80
+
+          
+
+                
